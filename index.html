@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mariner Mirror</title>
+<!-- Mariner Mirror: a smart mirror screen for Second Life (media on a prim).
+     Black background = dark mirror glass; everything else glows on top of it.
+     The radio script opens it like Mariner Radio:
+       ?name=<station>&stream=<stream url>&n=<number>&of=<count>&owner=<owner name>
+     Clock: each viewer's own local time. Weather: each viewer's own area (from their internet address),
+     from Open-Meteo; location from GeoJS (fallback ipapi.co). °F for US viewers, °C for everyone else.
+     Song info: Radiolise metadata service; album art: iTunes search. -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@200;300;400;500;600&display=swap" rel="stylesheet">
+<style>
+  /* everything scales with the shorter side of the screen, so square, wide and tall mirrors all work */
+  html { font-size: 1.6vmin; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+  body { color: #ffffff; font-family: Inter, system-ui, sans-serif; font-weight: 400; user-select: none; cursor: default;
+    --glow: 0 0 0.5rem rgba(255,255,255,0.55), 0 0 1.6rem rgba(190,215,255,0.3); --mut: rgba(255,255,255,0.75); --sub: rgba(255,255,255,0.92); --line: rgba(255,255,255,0.22); }
+  .glow { text-shadow: var(--glow); }
+  .screen { position: relative; height: 100vh; box-sizing: border-box; padding: 5rem 5.5rem; display: flex; flex-direction: column; justify-content: space-between; }
+  .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 4rem; }
+
+  /* clock */
+  .greet { font-size: 2.4rem; font-weight: 400; color: var(--sub); margin-bottom: 0.6rem; }
+  .time { font-size: 11rem; font-weight: 300; line-height: 0.95; letter-spacing: -0.03em; display: flex; align-items: baseline; gap: 1rem; }
+  .ampm { font-size: 3rem; font-weight: 300; color: var(--sub); letter-spacing: 0; }
+  .date { font-size: 2.4rem; color: var(--sub); margin-top: 1rem; }
+
+  /* weather */
+  .weather { text-align: right; min-width: 0; opacity: 0; transition: opacity 1.2s; }
+  .weather.ready { opacity: 1; }
+  .now { display: flex; align-items: center; justify-content: flex-end; gap: 1.6rem; }
+  .now svg { width: 7rem; height: 7rem; filter: drop-shadow(0 0 0.6rem rgba(255,255,255,0.35)); }
+  .temp { font-size: 7.5rem; font-weight: 300; line-height: 1; }
+  .cond { font-size: 2.2rem; color: var(--sub); margin-top: 0.6rem; }
+  .feels { font-size: 1.8rem; color: var(--mut); margin-top: 0.3rem; white-space: nowrap; }
+  .place { font-size: 1.6rem; color: var(--mut); margin-top: 0.3rem; }
+  .days { display: flex; justify-content: flex-end; gap: 2rem; margin-top: 1.8rem; }
+  .day { display: flex; flex-direction: column; align-items: center; gap: 0.35rem; font-size: 1.3rem; }
+  .day .dn { color: var(--sub); }
+  .day svg { width: 2.6rem; height: 2.6rem; }
+  .day .hl { color: var(--sub); white-space: nowrap; }
+  .day .hl b { font-weight: 400; color: #fff; }
+
+  /* radio bar */
+  .radio { display: flex; align-items: center; gap: 2.4rem; }
+  .art { width: 9rem; height: 9rem; flex: none; border-radius: 1rem; position: relative; overflow: hidden; border: 1px solid var(--line); background: rgba(255,255,255,0.04); }
+  .art svg { position: absolute; inset: 22%; width: 56%; height: 56%; color: var(--mut); }
+  .art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity 0.8s; }
+  .art img.on { opacity: 0.92; }
+  .song { flex: 1; min-width: 16rem; display: flex; flex-direction: column; gap: 0.4rem; }
+  .station { font-size: 1.7rem; color: var(--mut); letter-spacing: 0.06em; text-transform: uppercase; display: flex; align-items: center; gap: 0.8rem; white-space: nowrap; overflow: hidden; }
+  .station span:last-child { overflow: hidden; text-overflow: ellipsis; }
+  .eq { display: inline-flex; align-items: flex-end; gap: 0.25rem; height: 1.4rem; }
+  .eq i { width: 0.3rem; height: 100%; border-radius: 0.15rem; background: rgba(255,255,255,0.8); transform-origin: 50% 100%; transform: scaleY(0.3); }
+  .title { font-size: 3rem; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .artist { font-size: 2.1rem; color: var(--sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ctrl { display: flex; align-items: center; gap: 1.4rem; flex: none; }
+  .round { width: 4.4rem; height: 4.4rem; flex: none; display: flex; align-items: center; justify-content: center; color: #fff; background: transparent; border: 1px solid var(--line); border-radius: 50%; cursor: pointer; padding: 0; }
+  .round:hover, .round.on { border-color: #fff; box-shadow: 0 0 1rem rgba(255,255,255,0.25); }
+  .round svg { width: 2rem; height: 2rem; }
+  .vol input[type=range] { width: 8rem; accent-color: #fff; cursor: pointer; }
+  .pick { font: inherit; font-size: 1.7rem; font-weight: 500; color: #fff; background: transparent; border: 1px solid rgba(255,255,255,0.6); border-radius: 999px; padding: 0 2rem; height: 4.4rem; cursor: pointer; }
+  .pick:hover { border-color: #fff; box-shadow: 0 0 1rem rgba(255,255,255,0.25); }
+
+  .hint { display: none; position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 1.4rem 3rem; border-radius: 999px; border: 1px solid rgba(255,255,255,0.6); font-size: 2.2rem; text-shadow: var(--glow); }
+  .needclick .hint { display: block; }
+
+  /* station list */
+  .list { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.94); box-sizing: border-box; padding: 4rem 5rem; flex-direction: column; gap: 1.6rem; }
+  .showlist .list { display: flex; }
+  .showlist .hint { display: none; }
+  .listhead { display: flex; align-items: center; justify-content: space-between; }
+  .listhead h2 { margin: 0; font-size: 3rem; font-weight: 300; }
+  .close { font: inherit; font-size: 1.7rem; color: #fff; background: transparent; border: 1px solid rgba(255,255,255,0.6); border-radius: 999px; padding: 0 2rem; height: 4.4rem; cursor: pointer; }
+  .listnote { font-size: 1.7rem; color: var(--mut); }
+  .panes { flex: 1; min-height: 0; display: flex; gap: 2rem; }
+  .genres { width: 22rem; flex: none; overflow-y: auto; display: flex; flex-direction: column; gap: 0.6rem; }
+  .genres button { font: inherit; font-size: 1.7rem; text-align: left; color: var(--sub); background: transparent; border: 1px solid transparent; border-radius: 0.9rem; padding: 0.9rem 1.2rem; cursor: pointer; display: flex; justify-content: space-between; gap: 0.6rem; }
+  .genres button span { color: var(--mut); }
+  .genres button.on { color: #000; background: #fff; font-weight: 500; }
+  .genres button.on span { color: #000; }
+  .grid { flex: 1; min-width: 0; overflow-y: auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.9rem; align-content: start; }
+  .grid button { font: inherit; font-size: 1.7rem; text-align: left; color: #fff; background: rgba(255,255,255,0.05); border: 1px solid var(--line); border-radius: 0.9rem; padding: 1.1rem 1.3rem; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .grid button:hover, .grid button.cur { border-color: #fff; background: rgba(255,255,255,0.12); }
+
+  /* tall mirrors: weather goes under the clock */
+  @media (max-aspect-ratio: 4/5) {
+    .top { flex-direction: column; gap: 4rem; }
+    .weather { text-align: left; }
+    .now, .days { justify-content: flex-start; }
+    .radio { flex-wrap: wrap; row-gap: 2rem; column-gap: 2rem; }
+    .song { flex: 1 1 0; }
+    .art { width: 8rem; height: 8rem; }
+    .ctrl { width: 100%; }
+    .vol { flex: 1; } .vol input[type=range] { width: 100%; }
+    .grid { grid-template-columns: minmax(0, 1fr); }
+    .panes { flex-direction: column; }
+    .genres { width: auto; flex-direction: row; flex-wrap: wrap; overflow: visible; }
+  }
+</style>
+</head>
+<body>
+<div class="screen">
+  <div class="top">
+    <div class="clock glow">
+      <div class="greet" id="greet">&nbsp;</div>
+      <div class="time"><span id="time">--:--</span><span class="ampm" id="ampm"></span></div>
+      <div class="date" id="date">&nbsp;</div>
+    </div>
+    <div class="weather glow" id="weather">
+      <div class="now"><span id="wicon"></span><span class="temp" id="temp">--°</span></div>
+      <div class="cond" id="cond"></div>
+      <div class="feels" id="feels"></div>
+      <div class="place" id="place"></div>
+      <div class="days" id="days"></div>
+    </div>
+  </div>
+  <div class="radio glow">
+    <div class="art">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="8" width="18" height="12" rx="2"></rect><path d="M7 8 L17 3"></path><circle cx="15.5" cy="14" r="2.8"></circle><path d="M6.5 12h4M6.5 15h4M6.5 18h4"></path></svg>
+      <img id="art" alt="">
+    </div>
+    <div class="song">
+      <div class="station"><span class="eq" id="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span id="station"></span></div>
+      <div class="title" id="title"></div>
+      <div class="artist" id="artist"></div>
+    </div>
+    <div class="ctrl">
+      <div class="vol"><input type="range" id="volume" min="0" max="100" value="80" aria-label="Volume (only for you)" title="Volume (only for you)"></div>
+      <button class="round" id="mute" type="button" aria-label="Mute" title="Mute (only for you)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M11 5 6 9H2v6h4l5 4V5z"></path><path id="waveA" d="M15.5 8.5a5 5 0 0 1 0 7"></path><path id="waveB" d="M18.5 5.5a9 9 0 0 1 0 13"></path>
+          <path id="xA" d="M16 9l6 6" style="display:none"></path><path id="xB" d="M22 9l-6 6" style="display:none"></path>
+        </svg>
+      </button>
+      <button class="pick" id="pick" type="button">Stations</button>
+    </div>
+  </div>
+</div>
+<div class="list" id="list">
+  <div class="listhead"><h2>1.FM stations</h2><button class="close" id="close" type="button">Close</button></div>
+  <div class="listnote" id="listnote">Loading the station list…</div>
+  <div class="panes"><div class="genres" id="genres"></div><div class="grid" id="grid"></div></div>
+</div>
+<div class="hint">Click to play</div>
+<audio id="audio" preload="none"></audio>
+<script>
+(function () {
+  "use strict";
+  var q = new URLSearchParams(location.search);
+  var STATION = q.get("name") || "Mariner Radio";
+  var STREAM = q.get("stream") || "";
+  var OWNER = (q.get("owner") || "").trim();
+  var $ = function (id) { return document.getElementById(id); };
+  var pad = function (n) { return String(n).padStart(2, "0"); };
+
+  // ---------- clock: this viewer's own local time ----------
+  var use12 = null;   // decided by the viewer's country once the weather knows it; until then by the browser
+  function twelveHour() {
+    if (use12 !== null) return use12;
+    try { return new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hour12 === true; } catch (e) { return false; }
+  }
+  function firstName(n) { return n.replace(/\s+resident$/i, "").split(/\s+/)[0]; }
+  function tick() {
+    var d = new Date(), h = d.getHours(), m = pad(d.getMinutes());
+    if (twelveHour()) { $("time").textContent = ((h % 12) || 12) + ":" + m; $("ampm").textContent = h < 12 ? "AM" : "PM"; }
+    else { $("time").textContent = pad(h) + ":" + m; $("ampm").textContent = ""; }
+    $("date").textContent = d.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
+    var part = h < 5 ? "Good night" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+    $("greet").textContent = part + (OWNER ? ", " + firstName(OWNER) : "");
+  }
+  tick(); setInterval(tick, 1000);
+
+  // ---------- weather: this viewer's own area ----------
+  var ICON = {
+    sun: '<circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/>',
+    moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
+    partly: '<path d="M8 3.5v1.6M3.5 8h1.6M4.8 4.8l1.1 1.1M11.2 4.8l-1.1 1.1"/><path d="M5.6 10.6A3.4 3.4 0 0 1 11 7.6"/><path d="M8 20h9.5a3.5 3.5 0 0 0 .3-7 5 5 0 0 0-9.6-1A4 4 0 0 0 8 20z"/>',
+    partlynight: '<path d="M11.5 4.2A4 4 0 0 0 6 9.4"/><path d="M8 20h9.5a3.5 3.5 0 0 0 .3-7 5 5 0 0 0-9.6-1A4 4 0 0 0 8 20z"/>',
+    cloud: '<path d="M7 19h10.5a4 4 0 0 0 .4-8 6 6 0 0 0-11.6-1.3A4.7 4.7 0 0 0 7 19z"/>',
+    fog: '<path d="M7 14h10.5a4 4 0 0 0 .4-8 6 6 0 0 0-11.6-1.3"/><path d="M4 17.5h16M6 21h12"/>',
+    drizzle: '<path d="M7 15h10.5a4 4 0 0 0 .4-8 6 6 0 0 0-11.6-1.3A4.7 4.7 0 0 0 7 15z"/><path d="M9 18v1.5M13 18v1.5M17 18v1.5"/>',
+    rain: '<path d="M7 15h10.5a4 4 0 0 0 .4-8 6 6 0 0 0-11.6-1.3A4.7 4.7 0 0 0 7 15z"/><path d="M8.5 17.5l-1 3M12.5 17.5l-1 3M16.5 17.5l-1 3"/>',
+    snow: '<path d="M7 15h10.5a4 4 0 0 0 .4-8 6 6 0 0 0-11.6-1.3A4.7 4.7 0 0 0 7 15z"/><path d="M9 18.5h.01M13 18.5h.01M17 18.5h.01M11 21h.01M15 21h.01"/>',
+    storm: '<path d="M7 15h10.5a4 4 0 0 0 .4-8 6 6 0 0 0-11.6-1.3A4.7 4.7 0 0 0 7 15z"/><path d="M13 14.5l-2.5 4h3l-2 4"/>'
+  };
+  function svg(name) { return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICON[name] + '</svg>'; }
+  // WMO weather codes (Open-Meteo)
+  function kind(code, day) {
+    if (code === 0) return [day ? "sun" : "moon", "Clear"];
+    if (code === 1) return [day ? "sun" : "moon", "Mostly clear"];
+    if (code === 2) return [day ? "partly" : "partlynight", "Partly cloudy"];
+    if (code === 3) return ["cloud", "Cloudy"];
+    if (code === 45 || code === 48) return ["fog", "Fog"];
+    if (code >= 51 && code <= 57) return ["drizzle", "Drizzle"];
+    if ((code >= 61 && code <= 67) || (code >= 80 && code <= 82)) return ["rain", code >= 65 && code <= 67 || code === 82 ? "Heavy rain" : "Rain"];
+    if ((code >= 71 && code <= 77) || code === 85 || code === 86) return ["snow", "Snow"];
+    if (code >= 95) return ["storm", "Thunderstorms"];
+    return ["cloud", "Cloudy"];
+  }
+  var F_COUNTRIES = ["US", "LR", "MM", "BS", "BZ", "KY", "PW", "FM", "MH", "PR", "GU", "VI", "AS"];
+  function locate() {
+    return fetch("https://get.geojs.io/v1/ip/geo.json").then(function (r) { if (!r.ok) throw 0; return r.json(); })
+      .then(function (g) { return { lat: +g.latitude, lon: +g.longitude, city: g.city || g.region || "", cc: (g.country_code || "").toUpperCase() }; })
+      .catch(function () {
+        return fetch("https://ipapi.co/json/").then(function (r) { if (!r.ok) throw 0; return r.json(); })
+          .then(function (g) { return { lat: +g.latitude, lon: +g.longitude, city: g.city || g.region || "", cc: (g.country_code || "").toUpperCase() }; });
+      });
+  }
+  var where = null;
+  function loadWeather() {
+    (where ? Promise.resolve(where) : locate()).then(function (w) {
+      where = w;
+      var fahr = F_COUNTRIES.indexOf(w.cc) !== -1;
+      use12 = ["US", "CA", "AU", "NZ", "PH", "IN", "PK", "EG", "SA", "MX", "CO"].indexOf(w.cc) !== -1;
+      tick();
+      var url = "https://api.open-meteo.com/v1/forecast?latitude=" + w.lat + "&longitude=" + w.lon +
+        "&current=temperature_2m,apparent_temperature,weather_code,is_day" +
+        "&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=4&timezone=auto" +
+        (fahr ? "&temperature_unit=fahrenheit" : "");
+      return fetch(url).then(function (r) { if (!r.ok) throw 0; return r.json(); }).then(function (d) { showWeather(d, w); });
+    }).catch(function () { setTimeout(loadWeather, 120000); });
+  }
+  function showWeather(d, w) {
+    var c = d.current, k = kind(c.weather_code, c.is_day === 1);
+    $("wicon").innerHTML = svg(k[0]);
+    $("temp").textContent = Math.round(c.temperature_2m) + "°";
+    $("cond").textContent = k[1];
+    $("feels").textContent = "Feels like " + Math.round(c.apparent_temperature) + "° · H " + Math.round(d.daily.temperature_2m_max[0]) + "°  L " + Math.round(d.daily.temperature_2m_min[0]) + "°";
+    $("place").textContent = w.city;
+    var box = $("days"); box.textContent = "";
+    for (var i = 1; i < d.daily.time.length && i <= 3; i++) {
+      var dt = new Date(d.daily.time[i] + "T12:00:00"), dk = kind(d.daily.weather_code[i], true);
+      var el = document.createElement("div"); el.className = "day";
+      el.innerHTML = '<span class="dn">' + dt.toLocaleDateString("en-GB", { weekday: "short" }) + "</span>" + svg(dk[0]) +
+        '<span class="hl"><b>' + Math.round(d.daily.temperature_2m_max[i]) + "°</b> " + Math.round(d.daily.temperature_2m_min[i]) + "°</span>";
+      box.appendChild(el);
+    }
+    $("weather").classList.add("ready");
+  }
+  loadWeather(); setInterval(loadWeather, 15 * 60 * 1000);
+
+  // ---------- radio (Mariner Radio's engine) ----------
+  $("station").textContent = STATION;
+  var lastTitle = null;
+  function showIdle() { $("title").textContent = STREAM ? STATION : "Pick a station"; $("artist").textContent = STREAM ? "Live radio" : ""; $("art").classList.remove("on"); }
+  function showSong(raw) {
+    raw = (raw || "").trim();
+    if (raw === lastTitle) return;
+    lastTitle = raw;
+    if (!raw) { showIdle(); return; }
+    var artist = "", title = raw, cut = raw.indexOf(" - ");
+    if (cut > 0) { artist = raw.slice(0, cut).trim(); title = raw.slice(cut + 3).trim(); }
+    $("title").textContent = title; $("artist").textContent = artist;
+    $("art").classList.remove("on");
+    findArt(artist, title);
+  }
+  showIdle();
+  var wsDelay = 2000, polling = null;
+  function connect() {
+    if (!STREAM || !window.WebSocket) return startPolling();
+    var ws, opened = false;
+    try { ws = new WebSocket("wss://backend.radiolise.com/api/data-service"); } catch (e) { return startPolling(); }
+    ws.onopen = function () { opened = true; wsDelay = 2000; ws.send(JSON.stringify({ action: "subscribe", data: { url: STREAM } })); };
+    ws.onmessage = function (ev) { var m; try { m = JSON.parse(ev.data); } catch (e) { return; } if (m && m.action === "setTitle") showSong(m.data && m.data.title); };
+    ws.onclose = function () { if (!opened) return startPolling(); setTimeout(connect, wsDelay); wsDelay = Math.min(wsDelay * 2, 60000); };
+  }
+  function startPolling() {
+    if (polling || !STREAM) return;
+    var ask = function () {
+      fetch("https://backend.radiolise.com/api/v1/metadata", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: STREAM }) })
+        .then(function (r) { return r.ok ? r.json() : null; }).then(function (d) { if (d) showSong(d.title); }).catch(function () {});
+    };
+    ask(); polling = setInterval(ask, 20000);
+  }
+  var artSeq = 0;
+  function findArt(artist, title) {
+    var seq = ++artSeq, term = (artist + " " + title).replace(/\(.*?\)|\[.*?\]/g, " ").trim();
+    if (!term) return;
+    var cb = "mmArt" + seq, s = document.createElement("script");
+    window[cb] = function (d) {
+      delete window[cb]; s.remove();
+      if (seq !== artSeq || !d || !d.results || !d.results.length || !d.results[0].artworkUrl100) return;
+      var img = $("art");
+      img.onload = function () { if (seq === artSeq) img.classList.add("on"); };
+      img.src = d.results[0].artworkUrl100.replace("100x100bb", "300x300bb");
+    };
+    s.src = "https://itunes.apple.com/search?entity=song&limit=1&callback=" + cb + "&term=" + encodeURIComponent(term);
+    s.onerror = function () { delete window[cb]; s.remove(); };
+    document.head.appendChild(s);
+  }
+
+  var audio = $("audio"), gain = null, ctx = null, analyser = null, freq = null, live = false, triedPlain = false;
+  function start(withCors) {
+    if (!STREAM) return;
+    if (withCors) audio.crossOrigin = "anonymous"; else audio.removeAttribute("crossorigin");
+    audio.src = STREAM;
+    var p = audio.play();
+    if (p && p.catch) p.catch(function (e) { if (e && e.name === "NotAllowedError") document.body.classList.add("needclick"); });
+  }
+  audio.addEventListener("error", function () { if (!triedPlain) { triedPlain = true; live = false; start(false); } });
+  audio.addEventListener("playing", function () {
+    document.body.classList.remove("needclick");
+    if (triedPlain || analyser) return;
+    try {
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      var src = ctx.createMediaElementSource(audio);
+      analyser = ctx.createAnalyser(); analyser.fftSize = 256; analyser.smoothingTimeConstant = 0.8;
+      gain = ctx.createGain(); src.connect(analyser); analyser.connect(gain); gain.connect(ctx.destination);
+      applyVolume(); freq = new Uint8Array(analyser.frequencyBinCount); live = true;
+      if (ctx.state === "suspended") ctx.resume();
+    } catch (e) { live = false; }
+  });
+  document.addEventListener("click", function (e) {
+    if (e.target.closest && e.target.closest("button, input")) return;
+    if (ctx && ctx.state === "suspended") ctx.resume();
+    if (audio.paused) audio.play().catch(function () {});
+  });
+
+  // volume and mute: only for this listener
+  var vol = 0.8, muted = false;
+  try { var sv = localStorage.getItem("mmVolume"); if (sv !== null) vol = Math.max(0, Math.min(1, parseFloat(sv))); muted = localStorage.getItem("mmMuted") === "1"; } catch (e) {}
+  function applyVolume() {
+    var v = muted ? 0 : vol;
+    if (gain) { gain.gain.value = v; audio.volume = 1; } else audio.volume = v;
+    $("volume").value = Math.round(vol * 100);
+    $("mute").className = muted ? "round on" : "round";
+    var quiet = muted || vol === 0;
+    $("waveA").style.display = $("waveB").style.display = quiet ? "none" : "";
+    $("xA").style.display = $("xB").style.display = quiet ? "" : "none";
+    try { localStorage.setItem("mmVolume", String(vol)); localStorage.setItem("mmMuted", muted ? "1" : "0"); } catch (e) {}
+  }
+  $("mute").addEventListener("click", function (e) { e.stopPropagation(); muted = !muted; applyVolume(); });
+  $("volume").addEventListener("input", function () { vol = $("volume").value / 100; if (vol > 0) muted = false; applyVolume(); });
+  applyVolume();
+
+  // level meter next to the station name: from the music, or a gentle rhythm
+  var bars = $("eq").children, smooth = [0.3, 0.3, 0.3];
+  function levels(t) {
+    if (live && analyser && !audio.paused) {
+      analyser.getByteFrequencyData(freq);
+      var b = 0, m = 0, h = 0, i;
+      for (i = 1; i < 8; i++) b += freq[i];
+      for (i = 8; i < 32; i++) m += freq[i];
+      for (i = 32; i < 80; i++) h += freq[i];
+      return [b / (7 * 255), m / (24 * 255), h / (48 * 255)];
+    }
+    if (audio.paused) return [0.1, 0.1, 0.1];
+    var beat = Math.pow(Math.max(0, Math.sin(t * 7.8)), 6);
+    return [0.35 + 0.35 * beat, 0.35 + 0.2 * Math.sin(t * 2.9 + 1), 0.3 + 0.2 * Math.sin(t * 4.1 + 2)];
+  }
+  function frame(ms) {
+    var t = ms / 1000, lv = levels(t);
+    for (var i = 0; i < 3; i++) smooth[i] += (lv[i] - smooth[i]) * 0.15;
+    var l = [smooth[0], smooth[1], smooth[2], smooth[0] * 0.5 + smooth[2] * 0.5];
+    for (i = 0; i < bars.length; i++) bars[i].style.transform = "scaleY(" + Math.max(0.15, Math.min(1, l[i] * 1.6)) + ")";
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  // station list (1.FM channels): picking one reopens the page, and SL passes that to everyone at the mirror
+  var MIRRORS = ["https://de1.api.radio-browser.info", "https://nl1.api.radio-browser.info", "https://at1.api.radio-browser.info"];
+  var listLoaded = false;
+  function openList() { document.body.classList.add("showlist"); if (!listLoaded) loadList(0); }
+  function closeList() { document.body.classList.remove("showlist"); }
+  $("pick").addEventListener("click", function (e) { e.stopPropagation(); openList(); });
+  $("close").addEventListener("click", function (e) { e.stopPropagation(); closeList(); });
+  function loadList(m) {
+    if (m >= MIRRORS.length) { $("listnote").textContent = "The station list couldn't be loaded right now. The mirror's own stations still work from its menu."; return; }
+    fetch(MIRRORS[m] + "/json/stations/search?name=1.FM&hidebroken=true&order=name&limit=300")
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(function (rows) { listLoaded = true; showList(rows); })
+      .catch(function () { loadList(m + 1); });
+  }
+  var GENRES = [
+    ["Holiday", /christmas|xmas|holiday/], ["Country", /country|bluegrass|americana|western/],
+    ["Jazz & Blues", /jazz|blues|swing|bebop/], ["Classical", /classical|opera|symphon|baroque|piano|orchestra/],
+    ["Decades & Oldies", /50s|60s|70s|80s|90s|00s|oldies|retro|classic hits|disco/], ["Rock", /rock|metal|alternative|indie|grunge|punk/],
+    ["Soul, R&B & Urban", /soul|funk|r&b|rnb|urban|hip ?hop|rap|reggae|motown/],
+    ["Dance & Electronic", /trance|house|techno|electro|dance|edm|club|dubstep|drum|bass|deep|progressive|chillstep|hardstyle/],
+    ["Chill & Lounge", /lounge|chill|ambient|spa|relax|smooth|bossa|cafe|downtempo|new age|meditation/],
+    ["Latin & World", /latin|salsa|world|tango|reggaeton|brazil|afro|bollywood|french|italian|greek/],
+    ["Pop & Hits", /pop|top ?40|hits|adult contemporary|\bac\b|chart/]
+  ];
+  var groups = {}, genreOrder = [], curGenre = null;
+  function genreOf(name, tags) { var txt = (name + " " + tags).toLowerCase(); for (var i = 0; i < GENRES.length; i++) if (GENRES[i][1].test(txt)) return GENRES[i][0]; return "More stations"; }
+  function showList(rows) {
+    var best = {};
+    rows.forEach(function (r) {
+      var name = String(r.name || "").replace(/\s*\(www\.1\.fm\)\s*/i, "").trim(), url = r.url_resolved || r.url || "";
+      if (!/^1\.?\s*fm\b/i.test(name) || !/^https?:\/\//.test(url)) return;
+      var key = name.toLowerCase(), score = (url.indexOf("https:") === 0 ? 100000 : 0) + (r.bitrate || 0);
+      if (!best[key] || score > best[key].score) best[key] = { name: name, url: url, score: score, tags: String(r.tags || "") };
+    });
+    var list = Object.keys(best).map(function (k) { return best[k]; }).sort(function (a, b) { return a.name.localeCompare(b.name, undefined, { numeric: true }); });
+    if (!list.length) { $("listnote").textContent = "No 1.FM stations found in the directory right now."; return; }
+    groups = {};
+    list.forEach(function (st) { var g = genreOf(st.name, st.tags); (groups[g] = groups[g] || []).push(st); });
+    genreOrder = ["Dance & Electronic", "Chill & Lounge", "Pop & Hits", "Decades & Oldies", "Rock", "Jazz & Blues", "Soul, R&B & Urban", "Country", "Classical", "Latin & World", "Holiday", "More stations"].filter(function (g) { return groups[g]; });
+    $("listnote").textContent = list.length + " stations. Pick a genre, then a station: it plays for everyone at the mirror.";
+    curGenre = genreOrder[0];
+    genreOrder.forEach(function (g) { groups[g].forEach(function (st) { if (st.url === STREAM) curGenre = g; }); });
+    drawGenres(); drawChannels();
+  }
+  function drawGenres() {
+    var box = $("genres"); box.textContent = "";
+    genreOrder.forEach(function (g) {
+      var b = document.createElement("button"); b.type = "button"; if (g === curGenre) b.className = "on";
+      var t = document.createElement("b"); t.style.fontWeight = "inherit"; t.textContent = g;
+      var c = document.createElement("span"); c.textContent = groups[g].length;
+      b.appendChild(t); b.appendChild(c);
+      b.addEventListener("click", function (e) { e.stopPropagation(); curGenre = g; drawGenres(); drawChannels(); });
+      box.appendChild(b);
+    });
+  }
+  function drawChannels() {
+    var grid = $("grid"); grid.textContent = ""; grid.scrollTop = 0;
+    (groups[curGenre] || []).forEach(function (st) {
+      var b = document.createElement("button"); b.type = "button";
+      b.textContent = st.name.replace(/^1\.?\s*fm\s*[-:·]?\s*/i, "") || st.name; b.title = st.name;
+      if (st.url === STREAM) b.className = "cur";
+      b.addEventListener("click", function (e) { e.stopPropagation(); tune(st.name, st.url); });
+      grid.appendChild(b);
+    });
+  }
+  function tune(name, url) {
+    var nq = new URLSearchParams(location.search);
+    nq.set("name", name); nq.set("stream", url); nq.delete("n"); nq.delete("of"); nq.delete("demo");
+    location.href = location.pathname + "?" + nq.toString();
+  }
+
+  if (q.get("demo")) showSong(q.get("demo"));
+  connect();
+  start(true);
+})();
+</script>
+</body>
+</html>
