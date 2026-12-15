@@ -64,6 +64,10 @@
   .round svg { width: 1.3rem; height: 1.3rem; }
   .vol input[type=range] { width: 6rem; height: 0.8rem; accent-color: #fff; cursor: pointer; }
   .pick { font: inherit; font-size: 1.1rem; font-weight: 500; color: #fff; background: transparent; border: 1px solid rgba(255,255,255,0.5); border-radius: 999px; padding: 0 1.3rem; height: 2.8rem; cursor: pointer; }
+  .round.pw-on { border-color: rgba(255,255,255,0.85); box-shadow: 0 0 0.8rem rgba(255,255,255,0.3); }
+  .radiooff .vol, .radiooff #mute, .radiooff .eq { display: none; }
+  .radiooff .art { opacity: 0.45; }
+  .radiooff .title { color: var(--sub); }
   .pick:hover { border-color: #fff; box-shadow: 0 0 1rem rgba(255,255,255,0.25); }
 
   .hint { display: none; position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 1.4rem 3rem; border-radius: 999px; border: 1px solid rgba(255,255,255,0.6); font-size: 2.2rem; text-shadow: var(--glow); }
@@ -130,6 +134,9 @@
       <div class="artist" id="artist"></div>
     </div>
     <div class="ctrl">
+      <button class="round" id="power" type="button" aria-label="Radio on or off" title="Radio on / off (for everyone at the mirror)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v9"></path><path d="M6.3 6.8a8 8 0 1 0 11.4 0"></path></svg>
+      </button>
       <div class="vol"><input type="range" id="volume" min="0" max="100" value="80" aria-label="Volume (only for you)" title="Volume (only for you)"></div>
       <button class="round" id="mute" type="button" aria-label="Mute" title="Mute (only for you)">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -245,9 +252,16 @@
   loadWeather(); setInterval(loadWeather, 15 * 60 * 1000);
 
   // ---------- radio (Mariner Radio's engine) ----------
-  $("station").textContent = STATION;
+  if (STREAM) $("station").textContent = STATION;
   var lastTitle = null;
-  function showIdle() { $("title").textContent = STREAM ? STATION : "Pick a station"; $("artist").textContent = STREAM ? "Live radio" : ""; $("art").classList.remove("on"); }
+  // radio off: no stream in the address. The last station waits in ps/pn so On can bring it back.
+  // (ps/pn, not stream/name: the mirror script looks for "stream=" to tell whether the radio is on)
+  var LAST_STREAM = q.get("ps") || "", LAST_NAME = q.get("pn") || "";
+  if (!STREAM) { document.body.classList.add("radiooff"); $("station").textContent = "Radio off"; }
+  function showIdle() {
+    if (!STREAM) { $("title").textContent = LAST_NAME ? LAST_NAME : "Pick a station"; $("artist").textContent = LAST_NAME ? "Tap the power button to play" : ""; $("art").classList.remove("on"); return; }
+    $("title").textContent = STATION; $("artist").textContent = "Live radio"; $("art").classList.remove("on");
+  }
   function showSong(raw) {
     raw = (raw || "").trim();
     if (raw === lastTitle) return;
@@ -429,9 +443,26 @@
   }
   function tune(name, url) {
     var nq = new URLSearchParams(location.search);
-    nq.set("name", name); nq.set("stream", url); nq.delete("n"); nq.delete("of"); nq.delete("demo");
+    nq.set("name", name); nq.set("stream", url); nq.delete("n"); nq.delete("of"); nq.delete("demo"); nq.delete("ps"); nq.delete("pn");
     location.href = location.pathname + "?" + nq.toString();
   }
+  // power: off keeps the station aside (ps/pn) and reopens the page without a stream, for everyone at the mirror;
+  // on brings that station back, or opens the station list if there is none yet
+  $("power").className = STREAM ? "round pw-on" : "round";
+  $("power").addEventListener("click", function (e) {
+    e.stopPropagation();
+    var nq = new URLSearchParams(location.search);
+    if (STREAM) {
+      nq.set("ps", STREAM); nq.set("pn", STATION);
+      nq.delete("stream"); nq.delete("name"); nq.delete("n"); nq.delete("of"); nq.delete("demo");
+      try { audio.pause(); } catch (er) {}
+      location.href = location.pathname + "?" + nq.toString();
+    } else if (LAST_STREAM) {
+      tune(LAST_NAME || "Radio", LAST_STREAM);
+    } else {
+      openList();
+    }
+  });
 
   if (q.get("demo")) showSong(q.get("demo"));
   connect();
